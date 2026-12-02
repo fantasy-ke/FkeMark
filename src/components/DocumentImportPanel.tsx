@@ -1,6 +1,7 @@
-import { useId } from 'react'
+import { useId, useRef } from 'react'
 import { ArrowRightLeft, Download } from 'lucide-react'
 import type { DocumentImportPanelState, DocumentImportTask } from '../app/useDocumentImport'
+import type { WebsiteImportView } from '../app/websiteImport'
 import { translate, type Lang } from '../i18n'
 
 interface DocumentImportPanelProps {
@@ -10,25 +11,30 @@ interface DocumentImportPanelProps {
   onClose: () => void
   captureBusy?: boolean
   onCaptureWebpage?: () => void
+  website?: WebsiteImportView
   onOpenComponents?: () => void
 }
 
-export function DocumentImportPanel({ state, tasks, language, onClose, onOpenComponents, captureBusy, onCaptureWebpage }: DocumentImportPanelProps) {
+export function DocumentImportPanel({ state, tasks, language, onClose, onOpenComponents, captureBusy, onCaptureWebpage, website }: DocumentImportPanelProps) {
   const titleId = useId()
   const messageId = useId()
   const routeId = useId()
+  const selector = useRef<HTMLInputElement>(null)
   if (!state) return null
 
   const showTasks = tasks.length > 1 || (tasks.length > 0 && !state.sourceFormat)
   const activeTask = tasks.find(({ state }) => state.phase === 'converting' || state.phase === 'queued')
   const converting = activeTask !== undefined
   const webpage = state.phase === 'webpageReady'
+  const websitePages = webpage ? website?.pages : null
+  const websiteRunning = webpage && website?.phase === 'running'
+  const websiteDone = webpage && website?.phase === 'done'
   const downloading = state.phase === 'downloading'
   const pending = converting || downloading
   const failed = state.phase === 'error' || state.phase === 'componentError' ||
-    (webpage ? Boolean(state.messageKey) : !pending && tasks.some((task) => task.state.phase === 'error'))
+    (webpage ? Boolean(state.messageKey) || websitePages?.some((page) => page.state === 'failed') : !pending && tasks.some((task) => task.state.phase === 'error'))
   const needsComponent = tasks.some(({ state }) => state.phase === 'error' && state.messageKey === 'import.error.converter_missing')
-  const title = translate(language, showTasks && !webpage ? 'import.tasksTitle' : {
+  const title = translate(language, websitePages ? 'import.websiteTitle' : showTasks && !webpage ? 'import.tasksTitle' : {
     queued: 'import.queued', converting: 'import.convertingTitle', success: 'import.success', error: 'import.fail',
     downloading: 'import.downloadingTitle', componentReady: 'import.componentReadyTitle',
     componentCurrent: 'import.componentCurrentTitle', componentError: 'import.componentErrorTitle',
@@ -40,10 +46,13 @@ export function DocumentImportPanel({ state, tasks, language, onClose, onOpenCom
     componentCurrent: 'import.componentCurrent',
     webpageReady: 'import.webpageReady',
   }[state.phase]
-  const message = translate(language, showTasks && state.sourceFormat && !pending
-    ? (tasks.some((task) => task.state.phase === 'success') ? 'import.tasksSave' : 'import.tasksFinished')
-    : (webpage ? state.messageKey ?? messageKey : messageKey))
-  const closeLabel = translate(language, webpage ? 'common.cancel' : pending ? 'import.collapse' : 'topbar.close')
+  const message = translate(language, websitePages
+    ? (webpage && state.messageKey || (websiteDone ? 'import.websiteDone' : websiteRunning ? 'import.websiteRunning'
+      : websitePages.length || captureBusy ? 'import.websiteReview' : 'import.websiteEmpty'))
+    : showTasks && state.sourceFormat && !pending
+      ? (tasks.some((task) => task.state.phase === 'success') ? 'import.tasksSave' : 'import.tasksFinished')
+      : (webpage ? state.messageKey ?? messageKey : messageKey))
+  const closeLabel = translate(language, websiteRunning ? 'import.websiteStop' : webpage && !websiteDone ? 'common.cancel' : pending ? 'import.collapse' : 'topbar.close')
   const sourceFormat = activeTask?.state.sourceFormat ?? state.sourceFormat
   const sourceLabel = sourceFormat?.kind === 'file'
     ? sourceFormat.extension ?? translate(language, 'import.sourceFile')
@@ -70,12 +79,12 @@ export function DocumentImportPanel({ state, tasks, language, onClose, onOpenCom
             {converting ? <ArrowRightLeft size={16} /> : downloading ? <Download size={16} /> : failed ? '!' : '✓'}
           </span>
           <h2 id={titleId} className="confirm-dialog-title-text document-import-title">{title}</h2>
-          <button type="button" className="confirm-dialog-btn cancel document-import-close" disabled={webpage && captureBusy} aria-label={closeLabel} title={closeLabel} onClick={onClose}>
+          <button type="button" className="confirm-dialog-btn cancel document-import-close" disabled={webpage && captureBusy && !websiteRunning} aria-label={closeLabel} title={closeLabel} onClick={onClose}>
             <span aria-hidden="true">{pending && !webpage ? '−' : '×'}</span>
           </button>
         </div>
         <div className="confirm-dialog-body document-import-body">
-          {showTasks && (
+          {showTasks && !websitePages && (
             <ul className="document-import-tasks" aria-label={title}>
               {tasks.map(({ id, name, state: taskState }) => (
                 <li key={id}>
@@ -102,16 +111,43 @@ export function DocumentImportPanel({ state, tasks, language, onClose, onOpenCom
           )}
           {(pending || webpage && captureBusy) && <div className="document-import-progress" role="progressbar" aria-labelledby={titleId} />}
           <p id={messageId} className="confirm-dialog-message" role="status">{message}</p>
+          {websitePages && website && (
+            <>
+              {websitePages.length > 0 && <ul className="document-import-tasks document-import-website" aria-label={title}>
+                {websitePages.map((page) => (
+                  <li key={page.url}>
+                    {website.phase === 'menu'
+                      ? <label><input type="checkbox" checked={page.selected} disabled={website.busy} onChange={() => website.toggle(page.url)} />{page.names.join('/')}</label>
+                      : <><strong>{page.savedPath ?? page.names.join('/')}</strong>
+                        <span>{translate(language, page.messageKey ?? (page.state === 'saved' ? 'import.websiteSaved'
+                          : page.state === 'skipped' ? 'import.websiteSkipped' : page.state === 'running' ? 'import.convertingTitle' : 'import.queued'))}</span></>}
+                  </li>
+                ))}
+              </ul>}
+              {website.phase === 'menu' && <label className="document-import-menu-selector">
+                {translate(language, 'import.websiteSelector')}
+                <input ref={selector} type="text" className="confirm-dialog-input" disabled={website.busy} />
+              </label>}
+            </>
+          )}
           {converting && !webpage && <p className="document-import-hint">{translate(language, 'import.collapseHint')}</p>}
         </div>
         <div className="confirm-dialog-actions">
           {!webpage && !pending && (needsComponent || state.phase === 'error' && state.messageKey === 'import.error.converter_missing') && onOpenComponents && (
             <button type="button" className="confirm-dialog-btn primary" onClick={onOpenComponents}>{translate(language, 'import.openComponents')}</button>
           )}
-          {webpage && onCaptureWebpage && (
-            <button type="button" className="confirm-dialog-btn primary" disabled={captureBusy} onClick={onCaptureWebpage}>{translate(language, 'import.webpageCapture')}</button>
+          {webpage && !websiteRunning && !websiteDone && onCaptureWebpage && (
+            <button type="button" className={`confirm-dialog-btn ${websitePages ? 'cancel' : 'primary'}`} disabled={captureBusy} onClick={onCaptureWebpage}>{translate(language, 'import.webpageCapture')}</button>
           )}
-          <button type="button" className="confirm-dialog-btn cancel" disabled={webpage && captureBusy} onClick={onClose}>{closeLabel}</button>
+          {webpage && website?.phase === 'menu' && <button type="button" className="confirm-dialog-btn cancel" disabled={website.busy}
+            onClick={() => void website.scan(selector.current?.value ?? '')}>{translate(language, 'import.websiteScan')}</button>}
+          {webpage && website?.phase === 'menu' && websitePages?.some((page) => page.selected) && (
+            <button type="button" className="confirm-dialog-btn primary" disabled={website.busy} onClick={() => void website.start()}>{translate(language, 'import.websiteStart')}</button>
+          )}
+          {websiteDone && websitePages?.some((page) => page.messageKey === 'import.error.converter_missing') && onOpenComponents && (
+            <button type="button" className="confirm-dialog-btn primary" onClick={onOpenComponents}>{translate(language, 'import.openComponents')}</button>
+          )}
+          <button type="button" className="confirm-dialog-btn cancel" disabled={webpage && captureBusy && !websiteRunning} onClick={websiteRunning ? website?.stop : onClose}>{closeLabel}</button>
         </div>
       </section>
     </div>

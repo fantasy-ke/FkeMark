@@ -726,6 +726,12 @@ pub fn run() {
             document_import::webpage::capture_webpage_import,
             #[cfg(desktop)]
             document_import::webpage::close_webpage_import,
+            #[cfg(desktop)]
+            document_import::webpage::batch::scan_webpage_menu,
+            #[cfg(desktop)]
+            document_import::webpage::batch::capture_webpage_menu_page,
+            #[cfg(desktop)]
+            document_import::website_files::save_webpage_import,
             document_import::component::install_converter_component,
             document_import::component::is_converter_component_installed,
             document_import::component::check_converter_component_update,

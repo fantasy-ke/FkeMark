@@ -4,6 +4,8 @@ mod process;
 #[cfg(desktop)]
 pub(super) mod webpage;
 pub(super) mod wechat_ocr;
+#[cfg(desktop)]
+pub(super) mod website_files;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

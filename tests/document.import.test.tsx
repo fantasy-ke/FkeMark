@@ -76,7 +76,7 @@ function ImportHarness({ createTab, language = 'en', onReady }: {
       onShowConverterDownload={controls.downloadMinimized ? controls.showImportPanel : undefined} />
     <ConfirmDialog lang={language} />
     <DocumentImportPanel state={controls.importPanel} tasks={controls.tasks} language={language} onClose={controls.closeImportPanel} onOpenComponents={openComponents}
-      captureBusy={controls.inputBusy} onCaptureWebpage={controls.handleCaptureWebpage} />
+      captureBusy={controls.inputBusy} onCaptureWebpage={controls.handleCaptureWebpage} website={controls.website} />
     <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} settings={DEFAULT_SETTINGS}
       onSettingsChange={noop} initialSection="components" converterBusy={controls.importing}
       onInstallConverter={() => { setSettingsOpen(false); void controls.handleInstallConverter() }}
@@ -203,6 +203,75 @@ describe('文档导入', () => {
     await act(async () => { capture.resolve(snapshot) })
     expect(invokeMock).toHaveBeenLastCalledWith('convert_document', { source: { kind: 'webpage', value: snapshot } })
     expect(createTab).toHaveBeenCalledWith('Team.md', null, converted.markdown, undefined, null, true)
+  })
+
+  it('按菜单目录保存整页，忽略章节锚点和未勾选项，不创建标签页', async () => {
+    const url = 'https://example.com/zh/price'
+    const html = '<main><h1>价格查询</h1><h2>最低价</h2><h2>实时价</h2></main>'
+    const markdown = '# 价格查询\n\n## 最低价\n\n## 实时价'
+    const saved: Array<[string[], string]> = []
+    const pages: string[] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      switch (command) {
+        case 'open_webpage_import': case 'close_webpage_import': return
+        case 'scan_webpage_menu': return { url, items: [{ title: '预定 API', children: [
+          { title: '价格查询', href: '/zh/price', children: [{ title: '最低价', href: '#lowest', children: [] }, { title: '实时价', href: '/zh/price#live', children: [] }, { title: '本页', href: '/zh/price#', children: [] }] },
+          { title: '订单查询', href: '/zh/orders', children: [] },
+        ] }] }
+        case 'capture_webpage_menu_page': pages.push(args.url); return { url: args.url, html }
+        case 'convert_document': return { ...converted, markdown }
+        case 'save_webpage_import': saved.push([args.names, args.markdown]); return args.names.join('/')
+        default: throw new Error(command)
+      }
+    })
+    openMock.mockResolvedValue('D:\\export')
+    await beginUrl()
+    await confirmUrl(url, 'Open sign-in window')
+    await act(async () => { button('Scan website menu').click() })
+    const checks = Array.from(container.querySelectorAll<HTMLInputElement>('.document-import-panel input[type="checkbox"]'))
+    expect(checks.map((input) => input.closest('label')?.textContent)).toEqual(['预定 API/价格查询.md', '预定 API/订单查询.md'])
+    expect(button('Convert current webpage').disabled).toBe(false)
+    act(() => checks[1].click())
+    await act(async () => { button('Choose folder and import').click() })
+    expect(pages).toEqual([url])
+    expect(saved).toEqual([[['预定 API', '价格查询.md'], markdown]])
+    expect(createTab).not.toHaveBeenCalled()
+  })
+
+  it('停止批量导入时保留已写文件，不保存等待中的页面', async () => {
+    const url = 'https://example.com/guide/'
+    const second = deferred<{ url: string; html: string }>()
+    const saved: string[] = []
+    invokeMock.mockImplementation(async (command, args) => {
+      switch (command) {
+        case 'open_webpage_import': case 'close_webpage_import': return
+        case 'scan_webpage_menu': return { url, title: '手册', items: [{ title: '常用链接', href: url, children: [] }, { title: '手册', href: url, children: [
+          { title: 'A', href: '/guide/a', children: [] }, { title: 'B', href: '/guide/b', children: [] },
+        ] }] }
+        case 'capture_webpage_menu_page': return args.url === url ? { url, html: '<main>手册</main>' } : second.promise
+        case 'convert_document': return converted
+        case 'save_webpage_import': {
+          const path = args.names.join('/')
+          saved.push(path)
+          return path
+        }
+        default: throw new Error(command)
+      }
+    })
+    openMock.mockResolvedValue('D:\\export')
+    await beginUrl()
+    await confirmUrl(url, 'Open sign-in window')
+    await act(async () => { button('Scan website menu').click() })
+    await act(async () => { button('Choose folder and import').click() })
+    expect(saved).toEqual(['手册/index.md'])
+    await act(async () => { button('Stop batch import').click() })
+    await act(async () => { second.resolve({ url: `${url}a`, html: '<main>A</main>' }) })
+    expect(saved).toEqual(['手册/index.md'])
+    expect(Array.from(container.querySelectorAll('.document-import-website li'), (row) => row.textContent))
+      .toEqual(['手册/index.mdSaved', '手册/A.mdNot imported', '手册/B.mdNot imported'])
+    await beginUrl()
+    expect(container.querySelector('.document-import-website')).toBeNull()
+    await act(async () => { button('Cancel').click() })
   })
 
   it('同一网址弹窗仅允许通过 HTTPS 打开登录窗口', async () => {

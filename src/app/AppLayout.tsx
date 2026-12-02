@@ -682,7 +682,7 @@ export function AppLayout({
 
       <DocumentImportPanel state={documentImport.importPanel} tasks={documentImport.tasks} language={settings.language}
         onClose={documentImport.closeImportPanel}
-        captureBusy={documentImport.inputBusy} onCaptureWebpage={documentImport.handleCaptureWebpage}
+        captureBusy={documentImport.inputBusy} onCaptureWebpage={documentImport.handleCaptureWebpage} website={documentImport.website}
         onOpenComponents={() => { documentImport.closeImportPanel(); openSettings('components') }} />
 
       {/* 自定义对话框（替代原生 alert/confirm/prompt） */}

@@ -66,6 +66,25 @@
   font-size: 12px;
 }
 
+.document-import-website label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.document-import-website strong {
+  overflow-wrap: anywhere;
+}
+
+.document-import-menu-selector {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .document-import-route {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

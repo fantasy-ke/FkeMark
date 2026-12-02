@@ -5,6 +5,7 @@ import { showDialog } from '../components/ConfirmDialog'
 import { translate, type Lang } from '../i18n'
 import { isTauri } from '../utils/tauri'
 import type { useAppTabs } from './useAppTabs'
+import { planWebsiteImport, type WebsiteImportView, type WebsiteMenu, type WebsitePage } from './websiteImport'
 
 interface ConvertedDocument {
   markdown: string
@@ -53,6 +54,7 @@ export interface DocumentImportControls {
   handleImportLocal: () => Promise<void>
   handleImportUrl: () => Promise<void>
   handleCaptureWebpage: () => Promise<void>
+  website?: WebsiteImportView
   handleInstallConverter: () => Promise<void>
 }
 
@@ -63,6 +65,7 @@ const IMPORT_ERRORS = [
   'timeout', 'busy', 'network_failed', 'invalid_url',
   'component_unavailable',
   'webpage_https_required', 'webpage_open_failed', 'webpage_closed', 'webpage_not_ready', 'webpage_sign_in',
+  'webpage_menu_selector', 'webpage_menu_limit', 'webpage_menu_incomplete', 'webpage_http_error', 'webpage_save_failed',
   'wechat_ocr_failed',
 ]
 const COMPONENT_ERRORS = [
@@ -124,6 +127,10 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
   const [hidden, setHidden] = useState(false)
   const inputLock = useRef(false)
   const pending = useRef(0)
+  const [websitePages, setWebsitePages] = useState<WebsitePage[] | null>(null)
+  const [websitePhase, setWebsitePhase] = useState<WebsiteImportView['phase']>('menu')
+  const menuUrl = useRef('')
+  const stopWebsite = useRef(false)
   const nextId = useRef(0)
   const tail = useRef<Promise<void> | null>(null)
   const mounted = useRef(true)
@@ -143,6 +150,8 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
       name: source.kind === 'file' ? source.value.split(/[\\/]/).pop() ?? '' : new URL(source.kind === 'webpage' ? source.value.url : source.value).hostname,
       state: { phase: 'queued' as const, sourceFormat: getSourceFormat(source) },
     }))
+    setWebsitePages(null)
+    setWebsitePhase('menu')
     setNotice(null)
     if (startBatch) setHidden(false)
     setTasks((previous) => startBatch ? entries : [...previous, ...entries])
@@ -180,6 +189,10 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
       setNotice({ phase: 'error', messageKey: 'import.desktopOnly' })
       setHidden(false)
       return
+    }
+    if (websitePhase === 'done') {
+      setWebsitePages(null)
+      setWebsitePhase('menu')
     }
     if (!pending.current) {
       setNotice(null)
@@ -222,6 +235,8 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
       await invoke('open_webpage_import', { url, title: translate(lang, 'import.webpageWindowTitle') })
       if (mounted.current) {
         setNotice(null)
+        setWebsitePages(null)
+        setWebsitePhase('menu')
         setWebpageOpen(true)
       }
     } catch (error) {
@@ -252,6 +267,83 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
         setNotice(importError(error))
         setHidden(false)
       }
+    } finally {
+      inputLock.current = false
+      if (mounted.current) setInputBusy(false)
+    }
+  }
+
+  async function scanWebsite(selector: string) {
+    if (!webpageOpen || inputLock.current || pending.current) return
+    inputLock.current = true
+    setInputBusy(true)
+    setWebsitePages([])
+    setNotice(null)
+    try {
+      const menu = await invoke<WebsiteMenu>('scan_webpage_menu', { selector: selector.trim() })
+      if (!mounted.current) return
+      menuUrl.current = menu.url
+      setWebsitePages(planWebsiteImport(menu, translate(latest.current.language, 'import.defaultName')))
+    } catch (error) {
+      if (mounted.current) {
+        if (error === 'webpage_closed') {
+          setWebsitePages(null)
+          setWebpageOpen(false)
+        }
+        setNotice(importError(error))
+      }
+    } finally {
+      inputLock.current = false
+      if (mounted.current) setInputBusy(false)
+    }
+  }
+
+  function stopWebsiteImport() {
+    if (stopWebsite.current) return
+    stopWebsite.current = true
+    void invoke('close_webpage_import').catch(() => undefined)
+  }
+
+  async function startWebsiteImport() {
+    if (!webpageOpen || inputLock.current || pending.current || !websitePages?.some((page) => page.selected)) return
+    inputLock.current = true
+    setInputBusy(true)
+    setNotice(null)
+    const selected = websitePages.filter((page) => page.selected)
+    const scannedUrl = menuUrl.current
+    stopWebsite.current = false
+    try {
+      const root = await open({ directory: true, multiple: false })
+      if (!mounted.current || typeof root !== 'string') return
+      setWebsitePages(selected)
+      setWebsitePhase('running')
+      for (const page of selected) {
+        if (!mounted.current || stopWebsite.current) break
+        const update = (patch: Partial<WebsitePage>) => setWebsitePages((current) =>
+          current?.map((row) => row.url === page.url ? { ...row, ...patch } : row) ?? null)
+        update({ state: 'running' })
+        try {
+          const value = await invoke<WebpageSnapshot>('capture_webpage_menu_page', { url: page.url, menuUrl: scannedUrl })
+          if (!mounted.current || stopWebsite.current) break
+          const { markdown } = await invoke<ConvertedDocument>('convert_document', { source: { kind: 'webpage', value } })
+          if (!mounted.current || stopWebsite.current) break
+          if (!markdown.trim()) throw 'empty_result'
+          const savedPath = await invoke<string>('save_webpage_import', { root, names: page.names, markdown })
+          if (mounted.current) update({ state: 'saved', savedPath })
+        } catch (error) {
+          if (!mounted.current || stopWebsite.current) break
+          update({ state: 'failed', messageKey: importError(error).messageKey })
+          if (error === 'webpage_sign_in' || error === 'webpage_closed' || error === 'converter_missing') break
+        }
+      }
+      if (mounted.current) {
+        setWebsitePages((current) => current?.map((page) => !page.state || page.state === 'running' ? { ...page, state: 'skipped' } : page) ?? null)
+        setWebsitePhase('done')
+        setWebpageOpen(false)
+      }
+      await invoke('close_webpage_import')
+    } catch (error) {
+      if (mounted.current) setNotice(importError(error))
     } finally {
       inputLock.current = false
       if (mounted.current) setInputBusy(false)
@@ -293,7 +385,7 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
       activeTask ??= task
     }
   }
-  const webpageReady = webpageOpen && notice?.phase !== 'downloading'
+  const webpageReady = (webpageOpen || websitePages !== null) && notice?.phase !== 'downloading'
   const panel = webpageReady
     ? { phase: 'webpageReady', messageKey: notice?.phase === 'error' ? notice.messageKey : undefined } as const
     : notice ?? activeTask?.state ?? tasks.at(-1)?.state ?? null
@@ -305,11 +397,20 @@ export function useDocumentImport({ language, createTab }: UseDocumentImportPara
     minimizedCount: hidden ? pendingCount : 0,
     downloadMinimized: hidden && notice?.phase === 'downloading',
     showImportPanel: () => setHidden(false),
+    website: webpageReady ? {
+      pages: websitePages, phase: websitePhase, busy: inputBusy || pendingCount > 0,
+      scan: scanWebsite, start: startWebsiteImport, stop: stopWebsiteImport,
+      toggle: (url) => setWebsitePages((current) => current?.map((page) => page.url === url ? { ...page, selected: !page.selected } : page) ?? null),
+    } : undefined,
     closeImportPanel: () => {
       if (panel?.phase === 'webpageReady') {
+        if (websitePhase === 'running') return stopWebsiteImport()
         if (inputLock.current) return
         setWebpageOpen(false)
         setNotice(null)
+        setWebsitePages(null)
+        setWebsitePhase('menu')
+        if (!webpageOpen) return
         void invoke('close_webpage_import').catch((error) => {
           if (mounted.current) {
             setNotice(importError(error))
